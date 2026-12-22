@@ -1,0 +1,101 @@
+// tclient architecture. Exported to docs/diagrams/ by `make diagrams`; see README.md in this folder.
+
+specification {
+  element person {
+    style {
+      shape person
+    }
+  }
+  element system
+  element external {
+    style {
+      color muted
+    }
+  }
+  element component
+  element file {
+    style {
+      shape document
+      color muted
+    }
+  }
+}
+
+model {
+  user = person 'User' {
+    description 'Runs tclient -input file.torrent -output path'
+  }
+  torrentFile = file '.torrent file' {
+    description 'Bencoded: tracker URL, piece length, SHA-1 piece hashes, name, length'
+  }
+  output = file 'Downloaded file' {
+    description 'Written once every piece has arrived'
+  }
+  tracker = external 'HTTP tracker' {
+    description 'Answers an announce with a compact list of peers'
+  }
+  peers = external 'Peers' {
+    description 'Other BitTorrent clients holding pieces of the file'
+  }
+
+  tclient = system 'tclient' {
+    description 'A leech-only BitTorrent client for single-file torrents'
+
+    cli = component 'CLI' {
+      technology 'cmd/cli'
+      description 'Parses -input and -output, opens the torrent, starts the download'
+    }
+    torrentfile = component 'Torrent file' {
+      technology 'pkg/torrentfile'
+      description 'Decodes the .torrent, builds the info hash, asks the tracker for peers'
+    }
+    download = component 'Download' {
+      technology 'internal/p2p'
+      description 'Queues every piece, runs one goroutine per peer, assembles the file in memory'
+    }
+    peerClient = component 'Peer connection' {
+      technology 'internal/client'
+      description 'Handshake, bitfield, choke state; sends interested, request and have'
+    }
+    wire = component 'Wire formats' {
+      technology 'pkg/handshake, pkg/message, pkg/bitfield, pkg/peers'
+      description 'Serialise and parse handshakes, messages, bitfields and compact peer lists'
+    }
+  }
+
+  user -> tclient.cli 'runs'
+  tclient.cli -> tclient.torrentfile 'Open, DownloadToFile'
+  tclient.torrentfile -> torrentFile 'reads'
+  tclient.torrentfile -> tracker 'announce over HTTP'
+  tclient.torrentfile -> tclient.download 'peers, piece hashes'
+  tclient.download -> tclient.peerClient 'one per peer'
+  tclient.peerClient -> tclient.wire 'encode and decode'
+  tclient.peerClient -> peers 'TCP: handshake, request, piece'
+  tclient.torrentfile -> output 'writes'
+}
+
+views {
+  view index {
+    title 'tclient: system context'
+    include user, tclient, torrentFile, output, tracker, peers
+    autoLayout LeftRight
+  }
+
+  view components of tclient {
+    title 'tclient: packages'
+    include *, user, torrentFile, output, tracker, peers
+  }
+
+  dynamic view download {
+    title 'Downloading a torrent'
+    user -> tclient.cli 'tclient -input f.torrent -output f'
+    tclient.cli -> tclient.torrentfile 'Open, then DownloadToFile'
+    tclient.torrentfile -> tracker 'announce: info hash, peer id, compact=1'
+    tclient.torrentfile -> tclient.download 'Torrent{peers, piece hashes}'
+    tclient.download -> tclient.peerClient 'one goroutine per peer, all pulling from one piece queue'
+    tclient.peerClient -> peers 'handshake, unchoke, interested; up to 5 requests of 16 KB in flight'
+    tclient.download -> tclient.download 'SHA-1 check; a failed piece goes back on the queue'
+    tclient.torrentfile -> output 'write the assembled buffer'
+    autoLayout TopBottom
+  }
+}
